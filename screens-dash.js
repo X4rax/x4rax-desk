@@ -13,7 +13,56 @@
   var STATE_TEXT = { scanning: "Scanning", analyzing: "Analyzing", processing: "Processing", idle: "Idle", waiting: "Waiting",
                      error: "Error", stale: "No heartbeat", stalled: "Stalled", paused: "Paused", unknown: "No data yet", running: "Online" };
   var DA = window.DeskAdv;
-  var V12 = window.DeskV12;                 /* v12: decision facts, stop labels, waiting room, F3 watchlist (pure model, v12.js) */
+  /* v12.1: resolve DeskV12 at call time. A load-time capture is undefined forever if v12.js had not run yet. */
+  function v12api() {
+    var v = window.DeskV12;
+    return (v && typeof v.roomModel === "function" && typeof v.watchModel === "function"
+      && typeof v.decisionLines === "function" && typeof v.thresholdRows === "function") ? v : null;
+  }
+  /* Record the memo signature only after a successful build, so a throw can retry. */
+  function memoSafe(box, sig, build) {
+    if (box.__sig === sig) return false;
+    try {
+      var kids = build();
+      box.__sig = sig;
+      box.replaceChildren.apply(box, kids || []);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function isNum(x) { return typeof x === "number" && isFinite(x); }
+  /* Fallback models used only when v12.js did not load: same pulse shape, enough to fill the existing cards. */
+  function fallbackRoom(focus) {
+    var sc = focus && focus.scanner;
+    if (!sc || typeof sc !== "object") return { state: "none" };
+    if (sc.exact !== true) return { state: "note", note: sc.note ? String(sc.note) : "No exact waiting-room list is recorded." };
+    var items = (Array.isArray(sc.items) ? sc.items : []).map(function (it) {
+      return { mint: it.mint || null, coin: String(it.coin || (it.mint || "").slice(0, 6) || "coin"), since: it.since || null,
+               text: it.wait_cause_text ? String(it.wait_cause_text) : (it.polled ? "polled, still below the filters" : "not polled yet") };
+    });
+    var count = isNum(sc.count) ? sc.count : items.length;
+    return { state: "exact", count: count, shown: items.length, truncated: !!sc.truncated || count > items.length,
+             waitLimitMin: isNum(sc.wait_limit_min) ? sc.wait_limit_min : null, items: items };
+  }
+  function fallbackWatch(focus, max, nowMs) {
+    var w = focus && focus.watchlist;
+    if (!w || typeof w !== "object" || !Array.isArray(w.items)) return null;
+    var rules = w.rules && typeof w.rules === "object" ? w.rules : {};
+    var lim = isNum(max) ? max : 12;
+    var current = w.items.filter(function (it) { var e = it && it.exp ? Date.parse(it.exp) : NaN; return !isNum(nowMs) || !isFinite(e) || e > nowMs; });
+    var expired = w.items.length - current.length;
+    var items = current.slice(0, lim).map(function (it) {
+      return { mint: it.mint || null, coin: String(it.coin || (it.mint || "").slice(0, 6) || "coin"), rule: String(it.rule || ""),
+               why: it.why ? String(it.why) : null, ts: it.ts || null, exp: it.exp || null };
+    });
+    var count = Math.max(0, (isNum(w.count) ? w.count : w.items.length) - expired);
+    var counts = w.counts && typeof w.counts === "object" ? Object.keys(w.counts).sort().filter(function (k) { return w.counts[k] > 0; })
+      .map(function (k) { return [rules[k] ? k + " " + rules[k] : k, w.counts[k]]; }) : [];
+    return { count: count, shown: items.length, truncated: count > items.length, expired: expired, counts: counts,
+             note: w.note ? String(w.note) : "Informational only. Not used by any rule.", items: items };
+  }
+
   var NA = DA.NA;
   var rangeSel = "24H", modeSel = "usd";   /* equity range tab and $ / % toggle: kept in memory only */
   var chartTried = {};                      /* Worker chart key -> when this app last asked for it (no standing poll: see ensureChart) */
@@ -122,6 +171,7 @@
       feed: h("div"), dec: h("div"), foot: h("div"), pos: h("div"), disc: h("div")
     };
     dash.focus = h("div");                 /* v12: Scanner waiting room + F3 watchlist (from the 5 s pulse) */
+    dash.focus.setAttribute("data-blk", "focus");
     dash.focus.setAttribute("data-blk", "focus");
     dash.hero.setAttribute("data-blk", "hero"); dash.pos.setAttribute("data-blk", "pos"); dash.perf.setAttribute("data-blk", "perf");
     // equity chart shell (persistent so the canvas survives updates)
@@ -522,13 +572,14 @@
         var b = d.mint ? h("button", "dec-btn") : h("div", "dec-btn");
         if (d.mint) { b.type = "button"; b.addEventListener("click", function () { openCoin(d.mint, "dashboard"); }); }
         var txt = add(h("div", "dec-txt"), h("strong", null, d.coin || "coin"), d.reason ? h("span", null, d.reason) : null);
-        V12.decisionLines(d).forEach(function (t) { add(txt, h("span", "dec-why", t)); });
+        var Vdec = v12api();
+        if (Vdec) Vdec.decisionLines(d).forEach(function (t) { add(txt, h("span", "dec-why", t)); });
         add(b, UI.chip(d.verdict || "—", verdictTone(d.verdict)), txt, h("span", "feed-time", f.agoIso(d.ts)));
         li.appendChild(b);
         ul.appendChild(li);
       });
       add(c, ul);
-      var th = V12.thresholdRows(dec.thresholds);
+      var Vlim = v12api(), th = Vlim ? Vlim.thresholdRows(dec.thresholds) : [];
       if (th.length) {
         var det = add(h("details", "dec-limits"), h("summary", null, "Limits in force now (desk settings)"));
         var dl = h("dl", "kv");
@@ -553,6 +604,7 @@
     drawEquity();
     UI.memo(dash.pos, sigOf(P && [P.open, P.counts, P.empty], pu && pu.paper && pu.paper.open, A.isDemo()), posGlanceCard);
     UI.memo(dash.disc, sigOf(mk && mk.discoveries && mk.discoveries.slice(0, 2), A.isDemo()), discGlanceCard);
+    memoSafe(dash.focus, sigOf(pu ? [pu.focus && pu.focus.scanner, pu.focus && pu.focus.watchlist] : null, Math.floor(Date.now() / 60000)), focusCards);
     UI.memo(dash.perf, sigOf(P && [P.win_rate, P.win_rate_ci95, P.max_drawdown_pct, P.max_drawdown_usd, P.profit_factor, P.counts, P.sample, P.avg_win_usd, P.avg_loss_usd, P.avg_trade_usd, P.avg_trade_pct, P.best_trade_usd, P.worst_trade_usd], d.analytics && [d.analytics.max_drawdown_realized_pct, d.analytics.max_drawdown_realized_usd], A.isDemo()), perfCard);
     var al = deriveAlerts();
     UI.memo(dash.alerts, sigOf(al.map(function (a) { return [a.title, a.text, a.sev, a.live ? 0 : Math.floor((Date.now() - a.t) / 60000)]; }), showAllAlerts, !!pu), alertsCard);
@@ -560,12 +612,13 @@
     UI.memo(dash.feed, sigOf(pu && pu.seq, showAllEvents, (M().pulse || {}).unavailable, minute), feedCard);
     var dec = A.X.decisions[decSel];
     UI.memo(dash.dec, sigOf(decSel, dec && dec.decisions && dec.decisions.length && dec.decisions[0].ts, (A.XM["decisions:" + decSel] || {}).at), decisionsCard);
-    UI.memo(dash.focus, sigOf(pu ? [pu.focus && pu.focus.scanner, pu.focus && pu.focus.watchlist] : null, Math.floor(Date.now() / 60000)), focusCards);
   }
   function focusCards() {
     var pu = D().pulse;
     if (!pu) return [];                    /* no pulse yet: nothing (the agents card already says so) */
-    var out = [roomCard(V12.roomModel(pu.focus))], wm = V12.watchModel(pu.focus, 12, Date.now());
+    var V = v12api(), focus = pu.focus;
+    var out = [roomCard(V ? V.roomModel(focus) : fallbackRoom(focus))];
+    var wm = V ? V.watchModel(focus, 12, Date.now()) : fallbackWatch(focus, 12, Date.now());
     if (wm) out.push(watchCard(wm));
     return out;
   }

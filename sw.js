@@ -1,9 +1,11 @@
 /* Service worker (network first, cache fallback) plus Web Push display. The push payload is {title, body, route, tag}: the text is shown
    as sent (the desk never puts secrets in it) and a tap opens the app on that route.
    CACHE is bumped when app.js / manifest / static assets change so
-   iOS home-screen apps fetch the new files. */
-var CACHE = "x4rax-desk-v12";
-var ASSETS = ["./index.html", "./app.js", "./ui.js", "./boot.js", "./screens-flow.js", "./screens-dash.js", "./app.css", "./chart.js", "./adv.js", "./v12.js", "./screens-m3.js", "./manifest.json"];
+   iOS home-screen apps fetch the new files.
+   v12.1: script/css URLs are versioned (?v=12.1) and fetches use cache:"no-store" so a GitHub Pages / browser
+   HTTP cache (max-age=600 on Pages) cannot keep serving an older screens-dash.js under the new cache name. */
+var CACHE = "x4rax-desk-v12.1";
+var ASSETS = ["./index.html", "./app.js?v=12.1", "./ui.js?v=12.1", "./boot.js?v=12.1", "./screens-flow.js?v=12.1", "./screens-dash.js?v=12.1", "./app.css?v=12.1", "./chart.js?v=12.1", "./adv.js?v=12.1", "./v12.js?v=12.1", "./screens-m3.js?v=12.1", "./manifest.json"];
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
@@ -25,7 +27,7 @@ self.addEventListener("activate", function (event) {
 self.addEventListener("fetch", function (event) {
   if (event.request.method !== "GET") return;
   event.respondWith(
-    fetch(event.request).then(function (res) {
+    fetch(event.request, { cache: "no-store" }).then(function (res) {
       if (res && res.status === 200 && res.type === "basic") {
         var copy = res.clone();
         caches.open(CACHE).then(function (cache) { cache.put(event.request, copy); });

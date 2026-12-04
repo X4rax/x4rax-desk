@@ -126,6 +126,6 @@
              note: w.note ? String(w.note) : "Informational only. Not used by any rule.", items: items };
   }
 
-  root.DeskV12 = { VERSION: 12, val: val, ruleText: ruleText, stopText: stopText, signalText: signalText, decisionLines: decisionLines,
+  root.DeskV12 = { VERSION: "12.1", val: val, ruleText: ruleText, stopText: stopText, signalText: signalText, decisionLines: decisionLines,
                    thresholdRows: thresholdRows, roomModel: roomModel, watchModel: watchModel };
 })(typeof window !== "undefined" ? window : this);

@@ -478,9 +478,10 @@
     row("Start-up replay", "Play the splash and agent start-up flow again.", btn("Show startup", function () { A.startFlow(); }));
     var rm = UI.reducedMotion();
     row("Reduced motion", rm ? "On: this device asks for less motion, so animations are skipped." : "Off. Turn on Reduce Motion in iOS Settings > Accessibility > Motion and the app follows it.", UI.chip(rm ? "on" : "off", rm ? "up" : "flat"));
-    var cacheEl = h("span", "set-ver", appBits.cache === null ? "…" : appBits.cache);
-    row("Version and cache", "Service worker cache that holds the app files.", cacheEl);
-    A.cacheInfo().then(function (keys) { appBits.cache = keys && keys.length ? keys.join(", ") : "no cache (first load or private mode)"; cacheEl.textContent = appBits.cache; });
+    var running = (window.DeskV12 && window.DeskV12.VERSION != null) ? ("v" + String(window.DeskV12.VERSION)) : "running version unknown";
+    var cacheEl = h("span", "set-ver", running + (appBits.cache === null ? " · cache …" : " · cache " + appBits.cache));
+    row("Version and cache", "Running app code (v12.js), then the service worker cache name. The cache name alone can be newer than the files actually running.", cacheEl);
+    A.cacheInfo().then(function (keys) { appBits.cache = keys && keys.length ? keys.join(", ") : "no cache (first load or private mode)"; cacheEl.textContent = running + " · cache " + appBits.cache; });
     add(c, items);
     var danger = h("div", "danger");
     add(danger, h("p", "muted small", "Unpair forgets this iPhone's pairing token here and revokes it at the Worker. You will need a new pairing code from the desk."),
