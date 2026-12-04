@@ -13,6 +13,7 @@
   var STATE_TEXT = { scanning: "Scanning", analyzing: "Analyzing", processing: "Processing", idle: "Idle", waiting: "Waiting",
                      error: "Error", stale: "No heartbeat", stalled: "Stalled", paused: "Paused", unknown: "No data yet", running: "Online" };
   var DA = window.DeskAdv;
+  var V12 = window.DeskV12;                 /* v12: decision facts, stop labels, waiting room, F3 watchlist (pure model, v12.js) */
   var NA = DA.NA;
   var rangeSel = "24H", modeSel = "usd";   /* equity range tab and $ / % toggle: kept in memory only */
   var chartTried = {};                      /* Worker chart key -> when this app last asked for it (no standing poll: see ensureChart) */
@@ -120,6 +121,8 @@
       hero: h("div"), waiting: h("div"), equityWrap: h("section", "card equity-card"), perf: h("div"), alerts: h("div"), agents: h("div"),
       feed: h("div"), dec: h("div"), foot: h("div"), pos: h("div"), disc: h("div")
     };
+    dash.focus = h("div");                 /* v12: Scanner waiting room + F3 watchlist (from the 5 s pulse) */
+    dash.focus.setAttribute("data-blk", "focus");
     dash.hero.setAttribute("data-blk", "hero"); dash.pos.setAttribute("data-blk", "pos"); dash.perf.setAttribute("data-blk", "perf");
     // equity chart shell (persistent so the canvas survives updates)
     var head = add(h("div", "card-head"), h("h3", null, "Equity curve"), tags("sim"));
@@ -163,7 +166,7 @@
     go.setAttribute("data-startup", "1");
     go.textContent = "Show startup";
     add(dash.foot, go);
-    add(body, dash.hero, dash.waiting, dash.equityWrap, dash.pos, dash.disc, dash.perf, dash.alerts, dash.agents, dash.dec, dash.feed, dash.foot);
+    add(body, dash.hero, dash.waiting, dash.equityWrap, dash.pos, dash.disc, dash.focus, dash.perf, dash.alerts, dash.agents, dash.dec, dash.feed, dash.foot);
     void intro;
   }
 
@@ -518,11 +521,21 @@
         var li = h("li", "dec-item");
         var b = d.mint ? h("button", "dec-btn") : h("div", "dec-btn");
         if (d.mint) { b.type = "button"; b.addEventListener("click", function () { openCoin(d.mint, "dashboard"); }); }
-        add(b, UI.chip(d.verdict || "—", verdictTone(d.verdict)), add(h("div", "dec-txt"), h("strong", null, d.coin || "coin"), d.reason ? h("span", null, d.reason) : null), h("span", "feed-time", f.agoIso(d.ts)));
+        var txt = add(h("div", "dec-txt"), h("strong", null, d.coin || "coin"), d.reason ? h("span", null, d.reason) : null);
+        V12.decisionLines(d).forEach(function (t) { add(txt, h("span", "dec-why", t)); });
+        add(b, UI.chip(d.verdict || "—", verdictTone(d.verdict)), txt, h("span", "feed-time", f.agoIso(d.ts)));
         li.appendChild(b);
         ul.appendChild(li);
       });
       add(c, ul);
+      var th = V12.thresholdRows(dec.thresholds);
+      if (th.length) {
+        var det = add(h("details", "dec-limits"), h("summary", null, "Limits in force now (desk settings)"));
+        var dl = h("dl", "kv");
+        th.forEach(function (r) { add(dl, h("dt", null, r[0]), h("dd", null, r[1])); });
+        add(det, dl, h("p", "muted small", "Each decision above shows the limit that was in force when it was made."));
+        add(c, det);
+      }
     } else if (dm.unavailable) add(c, UI.empty("check", "Not available yet", "Decision history needs the upgraded Worker."));
     else if (dm.at) add(c, UI.empty("check", "No decisions yet", A.LABELS[decSel] + " has not recorded a decision. It only logs real ones."));
     else add(c, UI.skeleton(3));
@@ -547,6 +560,14 @@
     UI.memo(dash.feed, sigOf(pu && pu.seq, showAllEvents, (M().pulse || {}).unavailable, minute), feedCard);
     var dec = A.X.decisions[decSel];
     UI.memo(dash.dec, sigOf(decSel, dec && dec.decisions && dec.decisions.length && dec.decisions[0].ts, (A.XM["decisions:" + decSel] || {}).at), decisionsCard);
+    UI.memo(dash.focus, sigOf(pu ? [pu.focus && pu.focus.scanner, pu.focus && pu.focus.watchlist] : null, Math.floor(Date.now() / 60000)), focusCards);
+  }
+  function focusCards() {
+    var pu = D().pulse;
+    if (!pu) return [];                    /* no pulse yet: nothing (the agents card already says so) */
+    var out = [roomCard(V12.roomModel(pu.focus))], wm = V12.watchModel(pu.focus, 12, Date.now());
+    if (wm) out.push(watchCard(wm));
+    return out;
   }
 
   A.register("dashboard", {
@@ -786,6 +807,46 @@
     else mk.discoveries.forEach(function (it) { dc.appendChild(discoveryCard(it)); });
     out.push(dc);
     return out;
+  }
+  function roomCard(rm) {
+    var c = card("Waiting room", tags("desk"));
+    if (rm.state === "none") { add(c, h("p", "muted", "Waiting-room status is not available from the desk yet.")); return c; }
+    if (rm.state === "note") { add(c, h("p", "muted", rm.note)); return c; }
+    add(c, h("p", "muted small", rm.count + (rm.count === 1 ? " coin is" : " coins are") + " waiting for the Scanner's filters" +
+      (rm.waitLimitMin !== null ? " (each for at most " + rm.waitLimitMin + " min)" : "") + ". Exact list from the Scanner." + (rm.truncated ? " Showing " + rm.shown + "." : "")));
+    if (!rm.items.length) return c;
+    var ul = h("ul", "dec-list");
+    rm.items.forEach(function (it) {
+      var li = h("li", "dec-item");
+      var b = it.mint ? h("button", "dec-btn") : h("div", "dec-btn");
+      if (it.mint) { b.type = "button"; b.addEventListener("click", function () { openCoin(it.mint, "dashboard"); }); }
+      add(b, add(h("div", "dec-txt"), h("strong", null, it.coin), h("span", null, it.text)), it.since ? h("span", "feed-time", f.agoIso(it.since)) : null);
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+    add(c, ul);
+    return c;
+  }
+  function watchCard(wm) {
+    var c = card("Watchlist", tags("market"));
+    c.setAttribute("data-blk", "watchlist");
+    add(c, h("p", "muted small", wm.note));
+    if (wm.expired) add(c, h("p", "muted small", wm.expired + " listed " + (wm.expired === 1 ? "coin has" : "coins have") + " expired since the desk's last update; not shown."));
+    if (wm.counts.length && !wm.expired) add(c, add.apply(null, [h("div", "chips-row")].concat(wm.counts.map(function (k) { return UI.chip(k[0] + ": " + k[1], "flat"); }))));
+    if (!wm.items.length) { add(c, UI.empty("scanner", "Nothing to follow", "No recent coin matches a watchlist rule.")); return c; }
+    var ul = h("ul", "dec-list");
+    wm.items.forEach(function (it) {
+      var li = h("li", "dec-item");
+      var b = it.mint ? h("button", "dec-btn") : h("div", "dec-btn");
+      if (it.mint) { b.type = "button"; b.addEventListener("click", function () { openCoin(it.mint, "dashboard"); }); }
+      add(b, UI.chip(it.rule, it.rule === "W1" ? "up" : "info"), add(h("div", "dec-txt"), h("strong", null, it.coin), it.why ? h("span", null, it.why) : null,
+        it.exp ? h("span", "dec-why", "Listed until " + f.clock(it.exp)) : null), it.ts ? h("span", "feed-time", f.agoIso(it.ts)) : null);
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+    add(c, ul);
+    if (wm.truncated) add(c, h("p", "muted small", "Showing " + wm.shown + " of " + wm.count + "."));
+    return c;
   }
   A.register("scanner", { enter: updateScanner, update: updateScanner });
   function updateScanner() {
